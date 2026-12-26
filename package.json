@@ -1,0 +1,40 @@
+{
+  "name": "gemini-smtp-bridge",
+  "version": "1.0.0",
+  "description": "Multi-account IMAP + Drafts MCP server for Gemini and MCP clients (cPanel Node.js & Cloud Run ready)",
+  "type": "module",
+  "main": "app.cjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/http.js",
+    "start:stdio": "node dist/stdio.js",
+    "dev": "tsx watch src/http.ts",
+    "dev:stdio": "tsx src/stdio.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:accounts": "node dist/cli-check.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.24.0",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "imapflow": "^1.0.190",
+    "mailparser": "^3.7.2",
+    "nodemailer": "^7.0.10",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.1",
+    "@types/mailparser": "^3.4.4",
+    "@types/node": "^22.13.10",
+    "@types/nodemailer": "^6.4.17",
+    "@types/supertest": "^6.0.3",
+    "supertest": "^7.1.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}
