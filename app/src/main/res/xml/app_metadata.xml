@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppFunctionAppMetadata
+    xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:displayDescription="@string/app_function_description"
+    appfn:instructions="Use this connector to list the user's configured email accounts, fetch unread emails for daily reports or urgent-email checks, read the full body of a specific email when more detail is needed, and mark an email as read only when the user asks to do so. This connector is read-only and cannot send or reply to emails." />
