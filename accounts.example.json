@@ -3,7 +3,7 @@
     "id": "primary",
     "label": "Primary Business",
     "cpanelAccount": "cpanel-account-1",
-    "email": "you@domain-one.com",
+    "email": "me@example.com",
     "displayName": "Your Name",
     "password": "REPLACE_WITH_MAILBOX_PASSWORD"
   },
@@ -11,7 +11,7 @@
     "id": "support",
     "label": "Support Inbox",
     "cpanelAccount": "cpanel-account-1",
-    "email": "support@domain-one.com",
+    "email": "me@example.com",
     "displayName": "Support Team",
     "password": "REPLACE_WITH_MAILBOX_PASSWORD"
   },
@@ -19,7 +19,7 @@
     "id": "billing",
     "label": "Billing",
     "cpanelAccount": "cpanel-account-1",
-    "email": "billing@domain-one.com",
+    "email": "me@example.com",
     "displayName": "Billing",
     "password": "REPLACE_WITH_MAILBOX_PASSWORD"
   },
@@ -27,7 +27,7 @@
     "id": "brand2",
     "label": "Second Domain Main",
     "cpanelAccount": "cpanel-account-2",
-    "email": "hello@domain-two.com",
+    "email": "me@example.com",
     "displayName": "Your Name",
     "password": "REPLACE_WITH_MAILBOX_PASSWORD"
   },
@@ -35,7 +35,7 @@
     "id": "personal",
     "label": "Personal Custom Domain",
     "cpanelAccount": "cpanel-account-2",
-    "email": "me@domain-two.com",
+    "email": "me@example.com",
     "displayName": "Your Name",
     "password": "REPLACE_WITH_MAILBOX_PASSWORD",
     "draftsFolder": "INBOX.Drafts"
