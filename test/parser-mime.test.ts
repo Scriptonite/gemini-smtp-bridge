@@ -42,23 +42,23 @@ describe("email parsing and draft MIME composition", () => {
       });
 
     const built = await buildDraftMime({
-      fromEmail: "support@domain-one.com",
+      fromEmail: "me@example.com",
       fromName: "Support Team",
       to: ["Client <client@example.org>"],
-      cc: ["billing@domain-one.com"],
+      cc: ["cc@example.com"],
       subject: ensureReplySubject("Invoice #104 Question"),
       body,
       inReplyTo: "<orig-123@example.org>",
       references: ["<root-001@example.org>", "<orig-123@example.org>"],
     });
 
-    expect(built.messageId).toMatch(/^<draft-.+@domain-one\.com>$/);
+    expect(built.messageId).toMatch(/^<draft-.+@example\.com>$/);
 
     const parsed = await parseRawEmail(built.raw);
     expect(parsed.subject).toBe("Re: Invoice #104 Question");
-    expect(parsed.from).toContain("support@domain-one.com");
+    expect(parsed.from).toContain("me@example.com");
     expect(parsed.to).toEqual(["Client <client@example.org>"]);
-    expect(parsed.cc).toEqual(["billing@domain-one.com"]);
+    expect(parsed.cc).toEqual(["cc@example.com"]);
     expect(parsed.inReplyTo).toBe("<orig-123@example.org>");
     expect(parsed.references).toEqual([
       "<root-001@example.org>",
