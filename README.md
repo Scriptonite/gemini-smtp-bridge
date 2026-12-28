@@ -100,7 +100,7 @@ npm run check:accounts
 
 ## Optional: Cloud Run Deployment
 
-If you ever want to run this on Google Cloud Run instead of cPanel, a production `Dockerfile` is included. Pass your `.env` values and `MAIL_ACCOUNTS_JSON` as environment variables/secrets and set `PUBLIC_BASE_URL` to your Cloud Run HTTPS URL.
+To run this on Google Cloud Run instead of cPanel, a production `Dockerfile` is included. Pass your `.env` values and `MAIL_ACCOUNTS_JSON` as environment variables/secrets and set `PUBLIC_BASE_URL` to your Cloud Run HTTPS URL.
 
 ## Security Notes
 
