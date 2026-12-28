@@ -2,15 +2,17 @@
 
 A standalone, multi-account **IMAP + Drafts** Model Context Protocol (MCP) server built for connecting custom-domain cPanel email accounts (across one or more cPanel accounts on the same server) to **Gemini** (Web, Mobile, Antigravity) and other MCP clients.
 
-> **Read + Drafts only (zero SMTP send):** This connector intentionally does **not** send emails. Gemini can triage your inboxes, search messages, read threads, flag items, and save properly threaded drafts directly into each mailbox's IMAP **Drafts** folder for you to review and send.
+> **Safe by design (zero SMTP send, zero permanent deletion):** This connector intentionally does **not** send emails and **never** permanently deletes or empties Trash. By default it is read + drafts only; set `ALLOW_TRASH=true` on any instance where you want Gemini to move unwanted/promotional emails into IMAP **Trash** (while automatically protecting order confirmations, receipts, shipping notices, account security alerts, and starred emails).
 
 ## Capabilities (MCP Tools)
 
 | Tool | Purpose |
 | --- | --- |
-| `list_accounts` | Lists all configured mailboxes, labels, cPanel tags, and live INBOX unread/total counts + detected Drafts folder |
-| `get_inbox_briefing` | Cross-account catch-up across all 4–5 inboxes in one call (unread counts, recent subjects, senders, clean previews) |
-| `search_emails` | Search one or all accounts by keyword, sender, recipient, subject, date range, unread, or flagged status |
+| `list_accounts` | Lists all configured mailboxes, labels, cPanel tags, and live INBOX unread/total counts + detected Drafts/Trash folders |
+| `get_inbox_briefing` | Cross-account catch-up across all inboxes in one call (unread counts, recent subjects, senders, clean previews) |
+| `search_emails` | Search one or all accounts by keyword, sender, recipient, subject, date range, `older_than_days`, unread/flagged, with optional promotion-vs-order classification |
+| `preview_email_cleanup` | Read-only dry-run cleanup scanner: classifies matching emails (e.g., Target or Kohl's > 30 days) into `promotion`, `transactional_order`, `account_security`, or `uncertain` so orders stay protected |
+| `trash_emails` | *(Opt-in via `ALLOW_TRASH=true`)* Moves selected UIDs to IMAP **Trash** only (auto-detecting `INBOX.Trash` / `\Trash`) with server-side order & starred protection enabled by default |
 | `read_email` | Fetch clean plain-text body, headers, and attachment list (non-destructive peek by default) |
 | `list_folders` | Inspect folders and unread/total counts on a specific mailbox |
 | `create_draft` | Save a new RFC 5322 email directly into the account's IMAP Drafts folder |
@@ -86,6 +88,8 @@ npm run check:accounts
    - *"Catch me up on everything important across all my email accounts from the last 3 days."*
    - *"Search all my inboxes for invoices from Acme."*
    - *"Draft a reply to that email from Sarah on my support account letting her know we'll follow up Monday."*
+   - *(When `ALLOW_TRASH=true`)* *"Delete all emails from Target except orders."*
+   - *(When `ALLOW_TRASH=true`)* *"Move all Kohl's promotional emails over 30 days old to Trash."*
 
 > **Using static client credentials instead of Dynamic Client Registration:** If you prefer not to use DCR, set `OAUTH_ENABLE_DCR=false`, define `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET` in `.env`, and enter those under **Advanced features → Show more** in Gemini's Custom App setup dialog.
 
@@ -101,6 +105,7 @@ If you ever want to run this on Google Cloud Run instead of cPanel, a production
 ## Security Notes
 
 - **Never commit `.env`, `accounts.json`, or `.data/`** — all three are listed in `.gitignore`.
-- **No SMTP / No Delete:** This server only opens IMAP connections and never sends or deletes/expunges email.
-- **Read-only by default:** `get_inbox_briefing`, `search_emails`, and `read_email` open folders read-only so unread flags are preserved unless you explicitly ask to update flags.
+- **Keep `accounts.json` outside your web root on cPanel:** Store it at a path like `/home/<user>/.mcp-secrets/accounts.json` (`chmod 600`) and set `MAIL_ACCOUNTS_FILE=/home/<user>/.mcp-secrets/accounts.json` in `.env`.
+- **No SMTP / No Permanent Delete:** This server never sends email and never permanently expunges or empties Trash. When `ALLOW_TRASH=true`, `trash_emails` only moves messages into IMAP Trash and skips order/receipt/security and starred emails by default.
+- **Read-only by default:** `get_inbox_briefing`, `search_emails`, `preview_email_cleanup`, and `read_email` open folders read-only so unread flags are preserved unless you explicitly ask to update flags.
 - **OAuth 2.1 + PKCE S256:** All remote tokens are HMAC-signed, audience-bound (RFC 8707) to `/mcp`, and revocable via `/oauth/revoke` when you unlink the app in Gemini.

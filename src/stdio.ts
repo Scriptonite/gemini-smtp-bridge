@@ -7,7 +7,9 @@ import { createMailMcpServer } from "./mcp/server.js";
 async function main(): Promise<void> {
   const config = loadAppConfig(process.env, { requireHttpAuth: false });
   const mailService = new ImapMailService(config.accounts, config.imap);
-  const server = createMailMcpServer(mailService);
+  const server = createMailMcpServer(mailService, {
+    allowTrash: config.imap.allowTrash,
+  });
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

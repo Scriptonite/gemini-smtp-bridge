@@ -22,6 +22,7 @@ export function createHttpApp(config: AppConfig, mailService: MailService): Expr
       status: "ok",
       service: "gemini-imap-drafts-mcp",
       accountsConfigured: config.accounts.length,
+      trashEnabled: config.imap.allowTrash,
     });
   });
 
@@ -34,7 +35,9 @@ export function createHttpApp(config: AppConfig, mailService: MailService): Expr
     oauthService.requireAuthMiddleware,
     express.json({ limit: "2mb" }),
     async (req: Request, res: Response) => {
-      const server = createMailMcpServer(mailService);
+      const server = createMailMcpServer(mailService, {
+        allowTrash: config.imap.allowTrash,
+      });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,

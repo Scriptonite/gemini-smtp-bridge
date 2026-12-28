@@ -22,6 +22,7 @@ const RawAccountSchema = z.object({
   tlsServername: z.string().trim().min(1).optional(),
   rejectUnauthorized: z.boolean().optional(),
   draftsFolder: z.string().trim().min(1).optional(),
+  trashFolder: z.string().trim().min(1).optional(),
 });
 
 const RawAccountsArraySchema = z.array(RawAccountSchema).min(1, "At least one mailbox account must be configured");
@@ -109,6 +110,7 @@ export function loadMailboxAccounts(env: NodeJS.ProcessEnv = process.env, cwd: s
       tlsServername: item.tlsServername ?? defaultTlsServername,
       rejectUnauthorized: item.rejectUnauthorized ?? defaultRejectUnauthorized,
       draftsFolder: item.draftsFolder,
+      trashFolder: item.trashFolder,
     };
   });
 }
@@ -150,6 +152,7 @@ export function loadAppConfig(
       connectTimeoutMs: parsePositiveInt(env.IMAP_CONNECT_TIMEOUT_MS, 12_000),
       commandTimeoutMs: parsePositiveInt(env.IMAP_COMMAND_TIMEOUT_MS, 20_000),
       maxConcurrentAccounts: parsePositiveInt(env.IMAP_MAX_CONCURRENCY, 5),
+      allowTrash: parseBoolean(env.ALLOW_TRASH, false),
     },
     oauth: {
       publicBaseUrl,

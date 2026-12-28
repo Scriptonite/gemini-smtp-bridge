@@ -25,12 +25,16 @@ export interface MailboxAccountConfig {
   rejectUnauthorized: boolean;
   /** Optional explicit drafts folder override (otherwise auto-detected via SPECIAL-USE \Drafts) */
   draftsFolder?: string;
+  /** Optional explicit trash folder override (otherwise auto-detected via SPECIAL-USE \Trash) */
+  trashFolder?: string;
 }
 
 export interface ImapRuntimeConfig {
   connectTimeoutMs: number;
   commandTimeoutMs: number;
   maxConcurrentAccounts: number;
+  /** When true, enables moving messages to IMAP Trash (never permanently expunges) */
+  allowTrash: boolean;
 }
 
 export interface OAuthServerConfig {
@@ -67,6 +71,7 @@ export interface AccountInfo {
     inboxTotal?: number;
     inboxUnread?: number;
     draftsFolder?: string;
+    trashFolder?: string;
     error?: string;
   };
 }
@@ -78,6 +83,18 @@ export interface FolderInfo {
   delimiter: string;
   total?: number;
   unseen?: number;
+}
+
+export type EmailCategory =
+  | "transactional_order"
+  | "account_security"
+  | "promotion"
+  | "uncertain";
+
+export interface EmailClassification {
+  category: EmailCategory;
+  confidence: "high" | "medium" | "low";
+  reasons: string[];
 }
 
 export interface EmailSummary {
@@ -95,6 +112,7 @@ export interface EmailSummary {
   answered: boolean;
   hasAttachments: boolean;
   preview?: string;
+  classification?: EmailClassification;
 }
 
 export interface EmailAttachmentSummary {
@@ -156,12 +174,93 @@ export interface SearchEmailsParams {
   flaggedOnly?: boolean;
   since?: string;
   before?: string;
+  olderThanDays?: number;
+  includeClassification?: boolean;
   limit?: number;
 }
 
 export interface SearchEmailsResult {
   results: EmailSummary[];
   accountErrors: Array<{ accountId: string; error: string }>;
+}
+
+export interface PreviewCleanupParams {
+  accountId?: string;
+  folder?: string;
+  from?: string;
+  query?: string;
+  subject?: string;
+  olderThanDays?: number;
+  since?: string;
+  before?: string;
+  excludeOrders?: boolean;
+  excludeFlagged?: boolean;
+  excludeUncertain?: boolean;
+  maxScan?: number;
+}
+
+export interface CleanupTrashBatch {
+  accountId: string;
+  accountEmail: string;
+  folder: string;
+  uids: number[];
+}
+
+export interface PreviewCleanupResult {
+  generatedAt: string;
+  criteria: {
+    accountId?: string;
+    folder: string;
+    from?: string;
+    query?: string;
+    subject?: string;
+    olderThanDays?: number;
+    beforeDate?: string;
+    excludeOrders: boolean;
+    excludeFlagged: boolean;
+    excludeUncertain: boolean;
+  };
+  summary: {
+    totalMatched: number;
+    scannedCount: number;
+    truncated: boolean;
+    eligibleToTrashCount: number;
+    protectedOrdersCount: number;
+    protectedSecurityCount: number;
+    protectedFlaggedCount: number;
+    needsReviewCount: number;
+  };
+  trashBatches: CleanupTrashBatch[];
+  eligibleToTrash: EmailSummary[];
+  protectedEmails: EmailSummary[];
+  needsReview: EmailSummary[];
+  accountErrors: Array<{ accountId: string; error: string }>;
+}
+
+export interface TrashEmailsParams {
+  accountId: string;
+  uids: number[];
+  folder?: string;
+  protectOrders?: boolean;
+  protectFlagged?: boolean;
+  reason?: string;
+}
+
+export interface TrashEmailsResult {
+  accountId: string;
+  accountEmail: string;
+  sourceFolder: string;
+  trashFolder: string;
+  movedCount: number;
+  movedUids: number[];
+  skippedProtected: Array<{
+    uid: number;
+    subject: string;
+    from: string;
+    reason: string;
+  }>;
+  missingUids: number[];
+  note: string;
 }
 
 export interface CreateDraftParams {
@@ -222,6 +321,8 @@ export interface MailService {
     unreadOnly?: boolean;
   }): Promise<InboxBriefingResult>;
   searchEmails(params: SearchEmailsParams): Promise<SearchEmailsResult>;
+  previewCleanup(params: PreviewCleanupParams): Promise<PreviewCleanupResult>;
+  trashEmails(params: TrashEmailsParams): Promise<TrashEmailsResult>;
   readEmail(params: {
     accountId: string;
     uid: number;

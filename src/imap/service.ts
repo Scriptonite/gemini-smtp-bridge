@@ -2,6 +2,7 @@ import type { FetchMessageObject, ImapFlow, MessageStructureObject, SearchObject
 import type {
   AccountBriefing,
   AccountInfo,
+  CleanupTrashBatch,
   CreateDraftParams,
   DraftResult,
   EmailDetail,
@@ -11,13 +12,23 @@ import type {
   InboxBriefingResult,
   MailboxAccountConfig,
   MailService,
+  PreviewCleanupParams,
+  PreviewCleanupResult,
   ReplyDraftParams,
   SearchEmailsParams,
   SearchEmailsResult,
+  TrashEmailsParams,
+  TrashEmailsResult,
   UpdateFlagsParams,
   UpdateFlagsResult,
 } from "../types.js";
-import { resolveDraftsFolder, sanitizeImapError, withImapClient } from "./client.js";
+import { classifyEmail, type ClassifyEmailInput } from "./classifier.js";
+import {
+  resolveDraftsFolder,
+  resolveTrashFolder,
+  sanitizeImapError,
+  withImapClient,
+} from "./client.js";
 import {
   buildDraftMime,
   ensureReplySubject,
@@ -25,6 +36,46 @@ import {
   quoteOriginalPlainText,
 } from "./mime.js";
 import { makeSnippet, parseRawEmail } from "./parser.js";
+
+const CLASSIFICATION_HEADERS = [
+  "list-unsubscribe",
+  "list-id",
+  "precedence",
+  "auto-submitted",
+  "x-campaign",
+  "x-campaignid",
+  "x-mailgun-sid",
+  "x-sg-eid",
+];
+
+function parseClassificationHeaders(rawHeaders?: Buffer): ClassifyEmailInput["headers"] {
+  if (!rawHeaders || rawHeaders.length === 0) return undefined;
+  const text = rawHeaders.toString("utf8").replace(/\r\n[ \t]+/g, " ");
+  const result: NonNullable<ClassifyEmailInput["headers"]> = {};
+
+  for (const line of text.split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+    if (!val) continue;
+
+    if (key === "list-unsubscribe") result.listUnsubscribe = val;
+    else if (key === "list-id") result.listId = val;
+    else if (key === "precedence") result.precedence = val;
+    else if (key === "auto-submitted") result.autoSubmitted = val;
+    else if (
+      key === "x-campaign" ||
+      key === "x-campaignid" ||
+      key === "x-mailgun-sid" ||
+      key === "x-sg-eid"
+    ) {
+      result.xCampaign = true;
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
 
 function formatEnvelopeAddresses(
   list?: Array<{ name?: string; address?: string }>
@@ -86,10 +137,24 @@ function parseIsoDate(raw?: string): Date | undefined {
   return parsed;
 }
 
+function computeEffectiveBeforeDate(before?: string, olderThanDays?: number): Date | undefined {
+  const parsedBefore = parseIsoDate(before);
+  const olderCutoff =
+    olderThanDays !== undefined && olderThanDays > 0
+      ? new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000)
+      : undefined;
+
+  if (parsedBefore && olderCutoff) {
+    return parsedBefore < olderCutoff ? parsedBefore : olderCutoff;
+  }
+  return parsedBefore ?? olderCutoff;
+}
+
 async function buildSummaryFromFetched(
   msg: FetchMessageObject,
   account: MailboxAccountConfig,
-  folder: string
+  folder: string,
+  includeClassification = false
 ): Promise<EmailSummary> {
   const envelope = msg.envelope;
   const fromList = formatEnvelopeAddresses(envelope?.from);
@@ -98,10 +163,12 @@ async function buildSummaryFromFetched(
   const dateObj = envelope?.date ?? (msg.internalDate instanceof Date ? msg.internalDate : undefined);
 
   let preview: string | undefined;
+  let bodyForClassification = "";
   if (msg.source && msg.source.length > 0) {
     try {
-      const parsed = await parseRawEmail(msg.source, 600);
+      const parsed = await parseRawEmail(msg.source, 1200);
       if (parsed.bodyText) {
+        bodyForClassification = parsed.bodyText;
         preview = makeSnippet(parsed.bodyText, 220);
       }
     } catch {
@@ -109,15 +176,18 @@ async function buildSummaryFromFetched(
     }
   }
 
-  return {
+  const from = fromList[0] ?? "(unknown sender)";
+  const subject = envelope?.subject?.trim() || "(no subject)";
+
+  const summary: EmailSummary = {
     accountId: account.id,
     accountEmail: account.email,
     folder,
     uid: msg.uid,
     messageId: envelope?.messageId?.trim() || undefined,
-    from: fromList[0] ?? "(unknown sender)",
+    from,
     to: toList,
-    subject: envelope?.subject?.trim() || "(no subject)",
+    subject,
     date: dateObj ? dateObj.toISOString() : "",
     unread: !flags.has("\\Seen"),
     flagged: flags.has("\\Flagged"),
@@ -125,6 +195,17 @@ async function buildSummaryFromFetched(
     hasAttachments: hasAttachmentsInStructure(msg.bodyStructure),
     preview,
   };
+
+  if (includeClassification) {
+    summary.classification = classifyEmail({
+      from,
+      subject,
+      preview: bodyForClassification || preview,
+      headers: parseClassificationHeaders(msg.headers),
+    });
+  }
+
+  return summary;
 }
 
 async function fetchSummariesByUids(
@@ -132,7 +213,7 @@ async function fetchSummariesByUids(
   account: MailboxAccountConfig,
   folder: string,
   uids: number[],
-  includePreview: boolean
+  options: { includePreview: boolean; includeClassification?: boolean }
 ): Promise<EmailSummary[]> {
   if (uids.length === 0) return [];
 
@@ -146,8 +227,11 @@ async function fetchSummariesByUids(
     bodyStructure: true,
     internalDate: true,
   };
-  if (includePreview) {
+  if (options.includePreview) {
     fetchQuery.source = { start: 0, maxLength: 8192 };
+  }
+  if (options.includeClassification) {
+    fetchQuery.headers = CLASSIFICATION_HEADERS;
   }
 
   const fetched: FetchMessageObject[] = [];
@@ -156,7 +240,9 @@ async function fetchSummariesByUids(
   }
 
   const summaries = await Promise.all(
-    fetched.map((msg) => buildSummaryFromFetched(msg, account, folder))
+    fetched.map((msg) =>
+      buildSummaryFromFetched(msg, account, folder, options.includeClassification ?? false)
+    )
   );
 
   // Order newest-first by date (falling back to UID)
@@ -218,12 +304,17 @@ export class ImapMailService implements MailService {
               messages: true,
               unseen: true,
             });
-            const draftsFolder = await resolveDraftsFolder(client, account);
+            const folderList = await client.list();
+            const draftsFolder = await resolveDraftsFolder(client, account, folderList);
+            const trashFolder = this.runtime.allowTrash
+              ? await resolveTrashFolder(client, account, folderList)
+              : undefined;
             return {
               connected: true,
               inboxTotal: inboxStatus.messages ?? 0,
               inboxUnread: inboxStatus.unseen ?? 0,
               draftsFolder,
+              trashFolder,
             };
           });
           return { ...base, status };
@@ -279,7 +370,7 @@ export class ImapMailService implements MailService {
                 account,
                 "INBOX",
                 newestUids,
-                true
+                { includePreview: true, includeClassification: false }
               );
 
               return {
@@ -324,9 +415,10 @@ export class ImapMailService implements MailService {
 
   async searchEmails(params: SearchEmailsParams): Promise<SearchEmailsResult> {
     const folder = params.folder?.trim() || "INBOX";
-    const limit = Math.min(Math.max(params.limit ?? 15, 1), 50);
+    const limit = Math.min(Math.max(params.limit ?? 15, 1), 100);
     const sinceDate = parseIsoDate(params.since);
-    const beforeDate = parseIsoDate(params.before);
+    const beforeDate = computeEffectiveBeforeDate(params.before, params.olderThanDays);
+    const includeClassification = params.includeClassification ?? false;
 
     const targets = params.accountId
       ? [this.resolveAccount(params.accountId)]
@@ -364,7 +456,10 @@ export class ImapMailService implements MailService {
               const matchedUids = await client.search(finalCriteria, { uid: true });
               const uidArray = Array.isArray(matchedUids) ? matchedUids : [];
               const newestUids = [...uidArray].sort((a, b) => b - a).slice(0, perAccountLimit);
-              return await fetchSummariesByUids(client, account, folder, newestUids, true);
+              return await fetchSummariesByUids(client, account, folder, newestUids, {
+                includePreview: true,
+                includeClassification,
+              });
             } finally {
               lock.release();
             }
@@ -390,6 +485,259 @@ export class ImapMailService implements MailService {
       results: combined.slice(0, limit),
       accountErrors,
     };
+  }
+
+  async previewCleanup(params: PreviewCleanupParams): Promise<PreviewCleanupResult> {
+    const folder = params.folder?.trim() || "INBOX";
+    const excludeOrders = params.excludeOrders ?? true;
+    const excludeFlagged = params.excludeFlagged ?? true;
+    const excludeUncertain = params.excludeUncertain ?? true;
+    const maxScan = Math.min(Math.max(params.maxScan ?? 100, 1), 250);
+    const sinceDate = parseIsoDate(params.since);
+    const beforeDate = computeEffectiveBeforeDate(params.before, params.olderThanDays);
+
+    if (
+      !params.from?.trim() &&
+      !params.query?.trim() &&
+      !params.subject?.trim() &&
+      !beforeDate &&
+      !sinceDate
+    ) {
+      throw new Error(
+        "Specify at least one filter (from, query, subject, older_than_days, before, or since) before previewing cleanup."
+      );
+    }
+
+    const targets = params.accountId
+      ? [this.resolveAccount(params.accountId)]
+      : this.accounts;
+
+    const searchCriteria: SearchObject = {};
+    if (params.from?.trim()) searchCriteria.from = params.from.trim();
+    if (params.subject?.trim()) searchCriteria.subject = params.subject.trim();
+    if (sinceDate) searchCriteria.since = sinceDate;
+    if (beforeDate) searchCriteria.before = beforeDate;
+    if (params.query?.trim()) {
+      const q = params.query.trim();
+      searchCriteria.or = [{ subject: q }, { body: q }, { from: q }];
+    }
+
+    const accountErrors: Array<{ accountId: string; error: string }> = [];
+    const perAccountBudget = params.accountId
+      ? maxScan
+      : Math.max(20, Math.ceil(maxScan / Math.max(1, targets.length)));
+
+    let totalMatched = 0;
+
+    const perAccountScanned = await mapWithConcurrency(
+      targets,
+      this.runtime.maxConcurrentAccounts,
+      async (account): Promise<EmailSummary[]> => {
+        try {
+          return await withImapClient(account, this.runtime, async (client) => {
+            const lock = await client.getMailboxLock(folder, { readOnly: true });
+            try {
+              const matchedUids = await client.search(searchCriteria, { uid: true });
+              const uidArray = Array.isArray(matchedUids) ? matchedUids : [];
+              totalMatched += uidArray.length;
+              const sliceUids = [...uidArray].sort((a, b) => b - a).slice(0, perAccountBudget);
+              return await fetchSummariesByUids(client, account, folder, sliceUids, {
+                includePreview: true,
+                includeClassification: true,
+              });
+            } finally {
+              lock.release();
+            }
+          });
+        } catch (err) {
+          accountErrors.push({
+            accountId: account.id,
+            error: sanitizeImapError(err, account.password),
+          });
+          return [];
+        }
+      }
+    );
+
+    const allScanned = perAccountScanned.flat().slice(0, maxScan);
+    const eligibleToTrash: EmailSummary[] = [];
+    const protectedEmails: EmailSummary[] = [];
+    const needsReview: EmailSummary[] = [];
+
+    let protectedOrdersCount = 0;
+    let protectedSecurityCount = 0;
+    let protectedFlaggedCount = 0;
+
+    const batchesMap = new Map<string, CleanupTrashBatch>();
+
+    for (const msg of allScanned) {
+      const category = msg.classification?.category ?? "uncertain";
+
+      if (excludeFlagged && msg.flagged) {
+        protectedFlaggedCount++;
+        protectedEmails.push(msg);
+        continue;
+      }
+
+      if (excludeOrders && category === "transactional_order") {
+        protectedOrdersCount++;
+        protectedEmails.push(msg);
+        continue;
+      }
+
+      if (excludeOrders && category === "account_security") {
+        protectedSecurityCount++;
+        protectedEmails.push(msg);
+        continue;
+      }
+
+      if (excludeUncertain && category === "uncertain") {
+        needsReview.push(msg);
+        continue;
+      }
+
+      eligibleToTrash.push(msg);
+      const batchKey = `${msg.accountId}::${msg.folder}`;
+      let batch = batchesMap.get(batchKey);
+      if (!batch) {
+        batch = {
+          accountId: msg.accountId,
+          accountEmail: msg.accountEmail,
+          folder: msg.folder,
+          uids: [],
+        };
+        batchesMap.set(batchKey, batch);
+      }
+      batch.uids.push(msg.uid);
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      criteria: {
+        accountId: params.accountId,
+        folder,
+        from: params.from,
+        query: params.query,
+        subject: params.subject,
+        olderThanDays: params.olderThanDays,
+        beforeDate: beforeDate ? beforeDate.toISOString() : undefined,
+        excludeOrders,
+        excludeFlagged,
+        excludeUncertain,
+      },
+      summary: {
+        totalMatched,
+        scannedCount: allScanned.length,
+        truncated: totalMatched > allScanned.length,
+        eligibleToTrashCount: eligibleToTrash.length,
+        protectedOrdersCount,
+        protectedSecurityCount,
+        protectedFlaggedCount,
+        needsReviewCount: needsReview.length,
+      },
+      trashBatches: Array.from(batchesMap.values()),
+      // Keep inline preview concise for LLM context; all UIDs are preserved in trashBatches
+      eligibleToTrash: eligibleToTrash.slice(0, 60),
+      protectedEmails: protectedEmails.slice(0, 40),
+      needsReview: needsReview.slice(0, 40),
+      accountErrors,
+    };
+  }
+
+  async trashEmails(params: TrashEmailsParams): Promise<TrashEmailsResult> {
+    if (!this.runtime.allowTrash) {
+      throw new Error(
+        "Moving emails to Trash is disabled on this server. Set ALLOW_TRASH=true in .env to enable it."
+      );
+    }
+
+    const account = this.resolveAccount(params.accountId);
+    const sourceFolder = params.folder?.trim() || "INBOX";
+    const protectOrders = params.protectOrders ?? true;
+    const protectFlagged = params.protectFlagged ?? true;
+
+    const uniqueUids = Array.from(
+      new Set(params.uids.filter((u) => Number.isInteger(u) && u > 0))
+    );
+    if (uniqueUids.length === 0) {
+      throw new Error("Provide at least one valid positive email UID to move to Trash.");
+    }
+    if (uniqueUids.length > 200) {
+      throw new Error("A maximum of 200 UIDs may be moved to Trash per call. Batch larger cleanups.");
+    }
+
+    return withImapClient(account, this.runtime, async (client) => {
+      const trashFolder = await resolveTrashFolder(client, account);
+
+      if (sourceFolder.toLowerCase() === trashFolder.toLowerCase()) {
+        throw new Error(
+          `Refusing to trash messages already in "${trashFolder}". Permanent deletion/expunging is intentionally disabled.`
+        );
+      }
+
+      const lock = await client.getMailboxLock(sourceFolder, { readOnly: false });
+      try {
+        // Server-side safety verification before moving
+        const summaries = await fetchSummariesByUids(client, account, sourceFolder, uniqueUids, {
+          includePreview: protectOrders,
+          includeClassification: protectOrders,
+        });
+
+        const foundByUid = new Map(summaries.map((s) => [s.uid, s]));
+        const missingUids = uniqueUids.filter((uid) => !foundByUid.has(uid));
+        const skippedProtected: TrashEmailsResult["skippedProtected"] = [];
+        const approvedUids: number[] = [];
+
+        for (const uid of uniqueUids) {
+          const msg = foundByUid.get(uid);
+          if (!msg) continue;
+
+          if (protectFlagged && msg.flagged) {
+            skippedProtected.push({
+              uid,
+              subject: msg.subject,
+              from: msg.from,
+              reason: "flagged/starred email protected (pass protect_flagged=false to override)",
+            });
+            continue;
+          }
+
+          const category = msg.classification?.category;
+          if (
+            protectOrders &&
+            (category === "transactional_order" || category === "account_security")
+          ) {
+            skippedProtected.push({
+              uid,
+              subject: msg.subject,
+              from: msg.from,
+              reason: `protected ${category}: ${(msg.classification?.reasons ?? []).join(", ")}`,
+            });
+            continue;
+          }
+
+          approvedUids.push(uid);
+        }
+
+        if (approvedUids.length > 0) {
+          await client.messageMove(approvedUids.join(","), trashFolder, { uid: true });
+        }
+
+        return {
+          accountId: account.id,
+          accountEmail: account.email,
+          sourceFolder,
+          trashFolder,
+          movedCount: approvedUids.length,
+          movedUids: approvedUids,
+          skippedProtected,
+          missingUids,
+          note: `Moved ${approvedUids.length} message(s) from "${sourceFolder}" to "${trashFolder}" (not permanently deleted — recoverable from Trash).`,
+        };
+      } finally {
+        lock.release();
+      }
+    });
   }
 
   async readEmail(params: {

@@ -120,3 +120,62 @@ export async function resolveDraftsFolder(
   await client.mailboxCreate(candidate);
   return candidate;
 }
+
+/**
+ * Resolves the IMAP Trash folder for a mailbox.
+ * Handles cPanel/Dovecot conventions (`INBOX.Trash`, `Trash`, `Deleted Items`),
+ * preferring explicit config override and RFC 6154 SPECIAL-USE `\Trash`.
+ */
+export async function resolveTrashFolder(
+  client: ImapFlow,
+  account: MailboxAccountConfig,
+  cachedList?: ListResponse[]
+): Promise<string> {
+  if (account.trashFolder && account.trashFolder.trim() !== "") {
+    return account.trashFolder.trim();
+  }
+
+  const folders = cachedList ?? (await client.list());
+
+  // 1. Standard RFC 6154 SPECIAL-USE attribute
+  const bySpecialUse = folders.find(
+    (f) => f.specialUse === "\\Trash" || f.flags?.has("\\Trash")
+  );
+  if (bySpecialUse) {
+    return bySpecialUse.path;
+  }
+
+  // 2. Common cPanel/Dovecot & IMAP Trash folder paths
+  const commonPaths = new Set([
+    "trash",
+    "inbox.trash",
+    "inbox/trash",
+    "deleted items",
+    "inbox.deleted items",
+    "inbox/deleted items",
+    "deleted messages",
+    "inbox.deleted messages",
+    "bin",
+  ]);
+  const byCommonPath = folders.find((f) => commonPaths.has(f.path.toLowerCase()));
+  if (byCommonPath) {
+    return byCommonPath.path;
+  }
+
+  // 3. Fallback: match by leaf folder name
+  const leafNames = new Set(["trash", "deleted items", "deleted messages", "bin"]);
+  const byLeafName = folders.find((f) => leafNames.has(f.name.toLowerCase()));
+  if (byLeafName) {
+    return byLeafName.path;
+  }
+
+  // 4. Last resort: create Trash using server namespace convention
+  const inbox = folders.find((f) => f.path.toUpperCase() === "INBOX");
+  const delimiter = inbox?.delimiter || ".";
+  const hasInboxPrefix = folders.some((f) =>
+    f.path.toUpperCase().startsWith(`INBOX${delimiter}`)
+  );
+  const candidate = hasInboxPrefix ? `INBOX${delimiter}Trash` : "Trash";
+  await client.mailboxCreate(candidate);
+  return candidate;
+}

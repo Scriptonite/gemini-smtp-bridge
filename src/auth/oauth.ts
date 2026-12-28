@@ -5,7 +5,7 @@ import type { NextFunction, Request, Response, Router } from "express";
 import express from "express";
 import type { OAuthServerConfig } from "../types.js";
 
-const SUPPORTED_SCOPES = ["mail:read", "mail:draft"] as const;
+const SUPPORTED_SCOPES = ["mail:read", "mail:draft", "mail:trash"] as const;
 const AUTH_CODE_TTL_SEC = 300; // 5 minutes
 const CONSENT_CSRF_TTL_SEC = 600; // 10 minutes
 
@@ -339,7 +339,7 @@ export class SingleUserOAuthService {
 <body>
   <main class="card">
     <h1>Authorize Mail MCP Connector</h1>
-    <p><strong>${escapeHtml(params.clientName)}</strong> is requesting access to read your configured IMAP mailboxes and save drafts (no email sending).</p>
+    <p><strong>${escapeHtml(params.clientName)}</strong> is requesting access to read your configured IMAP mailboxes, save drafts, and (if enabled on this server) move emails to Trash. Email sending and permanent deletion are disabled.</p>
     <div class="meta">
       <div><strong>Scopes:</strong> ${escapeHtml(params.scope)}</div>
       <div><strong>Redirect host:</strong> ${escapeHtml(params.redirectHost)}</div>

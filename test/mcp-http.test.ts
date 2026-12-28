@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createHttpApp } from "../src/http.js";
 import type { AppConfig, MailService } from "../src/types.js";
 
-function createTestConfig(): AppConfig {
+function createTestConfig(allowTrash = false): AppConfig {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-http-test-"));
   return {
     port: 3000,
@@ -29,6 +29,7 @@ function createTestConfig(): AppConfig {
       connectTimeoutMs: 5000,
       commandTimeoutMs: 5000,
       maxConcurrentAccounts: 2,
+      allowTrash,
     },
     oauth: {
       publicBaseUrl: "https://mcp.domain-one.com",
@@ -58,6 +59,7 @@ function createMockMailService(): MailService {
           inboxTotal: 42,
           inboxUnread: 3,
           draftsFolder: "INBOX.Drafts",
+          trashFolder: "INBOX.Trash",
         },
       },
     ]),
@@ -95,6 +97,89 @@ function createMockMailService(): MailService {
       ],
     })),
     searchEmails: vi.fn(async () => ({ results: [], accountErrors: [] })),
+    previewCleanup: vi.fn(async () => ({
+      generatedAt: "2026-12-28T00:00:00.000Z",
+      criteria: {
+        folder: "INBOX",
+        from: "target",
+        excludeOrders: true,
+        excludeFlagged: true,
+        excludeUncertain: true,
+      },
+      summary: {
+        totalMatched: 2,
+        scannedCount: 2,
+        truncated: false,
+        eligibleToTrashCount: 1,
+        protectedOrdersCount: 1,
+        protectedSecurityCount: 0,
+        protectedFlaggedCount: 0,
+        needsReviewCount: 0,
+      },
+      trashBatches: [
+        {
+          accountId: "primary",
+          accountEmail: "you@domain-one.com",
+          folder: "INBOX",
+          uids: [201],
+        },
+      ],
+      eligibleToTrash: [
+        {
+          accountId: "primary",
+          accountEmail: "you@domain-one.com",
+          folder: "INBOX",
+          uid: 201,
+          from: "Target <targetnews@em.target.com>",
+          to: ["you@domain-one.com"],
+          subject: "20% off weekend sale!",
+          date: "2026-12-20T12:00:00.000Z",
+          unread: false,
+          flagged: false,
+          answered: false,
+          hasAttachments: false,
+          classification: {
+            category: "promotion",
+            confidence: "high",
+            reasons: ["List-Unsubscribe header", "percentage discount in subject"],
+          },
+        },
+      ],
+      protectedEmails: [
+        {
+          accountId: "primary",
+          accountEmail: "you@domain-one.com",
+          folder: "INBOX",
+          uid: 202,
+          from: "Target <orders@oe.target.com>",
+          to: ["you@domain-one.com"],
+          subject: "Thanks for your order #123456",
+          date: "2026-12-21T12:00:00.000Z",
+          unread: false,
+          flagged: false,
+          answered: false,
+          hasAttachments: false,
+          classification: {
+            category: "transactional_order",
+            confidence: "high",
+            reasons: ["order number in subject"],
+          },
+        },
+      ],
+      needsReview: [],
+      accountErrors: [],
+    })),
+    trashEmails: vi.fn(async (params) => ({
+      accountId: params.accountId,
+      accountEmail: "you@domain-one.com",
+      sourceFolder: params.folder ?? "INBOX",
+      trashFolder: "INBOX.Trash",
+      movedCount: params.uids.length,
+      movedUids: params.uids,
+      skippedProtected: [],
+      missingUids: [],
+      note: `Moved ${params.uids.length} message(s) to INBOX.Trash (recoverable).`,
+    })),
     readEmail: vi.fn(async () => ({
       accountId: "primary",
       accountEmail: "you@domain-one.com",
@@ -117,6 +202,7 @@ function createMockMailService(): MailService {
     listFolders: vi.fn(async () => [
       { path: "INBOX", name: "INBOX", specialUse: "\\Inbox", delimiter: ".", total: 42, unseen: 3 },
       { path: "INBOX.Drafts", name: "Drafts", specialUse: "\\Drafts", delimiter: ".", total: 1, unseen: 0 },
+      { path: "INBOX.Trash", name: "Trash", specialUse: "\\Trash", delimiter: ".", total: 0, unseen: 0 },
     ]),
     createDraft: vi.fn(async (params) => ({
       accountId: params.accountId,
@@ -152,18 +238,19 @@ function createMockMailService(): MailService {
 
 describe("Stateless Streamable HTTP MCP endpoint", () => {
   it("serves /health without leaking credentials or email addresses", async () => {
-    const app = createHttpApp(createTestConfig(), createMockMailService());
+    const app = createHttpApp(createTestConfig(false), createMockMailService());
     const res = await request(app).get("/health");
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       status: "ok",
       service: "gemini-imap-drafts-mcp",
       accountsConfigured: 1,
+      trashEnabled: false,
     });
   });
 
   it("rejects unauthenticated /mcp with 401 and WWW-Authenticate resource_metadata", async () => {
-    const app = createHttpApp(createTestConfig(), createMockMailService());
+    const app = createHttpApp(createTestConfig(false), createMockMailService());
     const res = await request(app)
       .post("/mcp")
       .set("Accept", "application/json, text/event-stream")
@@ -176,7 +263,7 @@ describe("Stateless Streamable HTTP MCP endpoint", () => {
   });
 
   it("returns 405 Method Not Allowed on GET /mcp and DELETE /mcp", async () => {
-    const app = createHttpApp(createTestConfig(), createMockMailService());
+    const app = createHttpApp(createTestConfig(false), createMockMailService());
     const getRes = await request(app)
       .get("/mcp")
       .set("Authorization", "Bearer test-static-api-key-999");
@@ -189,9 +276,9 @@ describe("Stateless Streamable HTTP MCP endpoint", () => {
     expect(delRes.status).toBe(405);
   });
 
-  it("handles initialize, tools/list, get_inbox_briefing, and reply_draft over stateless POST /mcp", async () => {
+  it("hides trash_emails when ALLOW_TRASH=false and handles core tools over stateless POST /mcp", async () => {
     const mockService = createMockMailService();
-    const app = createHttpApp(createTestConfig(), mockService);
+    const app = createHttpApp(createTestConfig(false), mockService);
     const headers = {
       Authorization: "Bearer test-static-api-key-999",
       Accept: "application/json, text/event-stream",
@@ -231,6 +318,7 @@ describe("Stateless Streamable HTTP MCP endpoint", () => {
         "list_accounts",
         "get_inbox_briefing",
         "search_emails",
+        "preview_email_cleanup",
         "read_email",
         "list_folders",
         "create_draft",
@@ -238,6 +326,7 @@ describe("Stateless Streamable HTTP MCP endpoint", () => {
         "update_email_flags",
       ])
     );
+    expect(toolNames).not.toContain("trash_emails");
 
     const briefingRes = await request(app)
       .post("/mcp")
@@ -278,5 +367,68 @@ describe("Stateless Streamable HTTP MCP endpoint", () => {
     expect(replyPayload.draftsFolder).toBe("INBOX.Drafts");
     expect(replyPayload.subject).toBe("Re: Q1 Proposal");
     expect(mockService.replyDraft).toHaveBeenCalledOnce();
+  });
+
+  it("exposes preview_email_cleanup and trash_emails when ALLOW_TRASH=true", async () => {
+    const mockService = createMockMailService();
+    const app = createHttpApp(createTestConfig(true), mockService);
+    const headers = {
+      Authorization: "Bearer test-static-api-key-999",
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+    };
+
+    const healthRes = await request(app).get("/health");
+    expect(healthRes.body.trashEnabled).toBe(true);
+
+    const listRes = await request(app)
+      .post("/mcp")
+      .set(headers)
+      .send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+    const toolNames = (listRes.body.result.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(toolNames).toContain("trash_emails");
+    expect(toolNames).toContain("preview_email_cleanup");
+
+    const previewRes = await request(app)
+      .post("/mcp")
+      .set(headers)
+      .send({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "preview_email_cleanup",
+          arguments: { from: "target", exclude_orders: true },
+        },
+      });
+    expect(previewRes.status).toBe(200);
+    const previewPayload = JSON.parse(previewRes.body.result.content[0].text);
+    expect(previewPayload.summary.eligibleToTrashCount).toBe(1);
+    expect(previewPayload.summary.protectedOrdersCount).toBe(1);
+
+    const trashRes = await request(app)
+      .post("/mcp")
+      .set(headers)
+      .send({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "trash_emails",
+          arguments: { account_id: "primary", uids: [201], reason: "Target promos cleanup" },
+        },
+      });
+    expect(trashRes.status).toBe(200);
+    const trashPayload = JSON.parse(trashRes.body.result.content[0].text);
+    expect(trashPayload.trashFolder).toBe("INBOX.Trash");
+    expect(trashPayload.movedCount).toBe(1);
+    expect(mockService.trashEmails).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "primary",
+        uids: [201],
+        protectOrders: true,
+        protectFlagged: true,
+      })
+    );
   });
 });
